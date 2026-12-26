@@ -7,6 +7,7 @@ pub const FEED_LENGTH: usize = 80;
 
 pub const COLUMN_WIDTH: u16 = 46;
 pub const COLUMN_GAP: u16 = 2;
+pub const MAXIMUM_COLUMN_WIDTH: u16 = 2 * COLUMN_WIDTH;
 pub const MAXIMUM_COLUMNS: u16 = 6;
 
 pub const IDLE_AFTER_INPUT: Duration = Duration::from_mins(1);

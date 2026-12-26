@@ -1,6 +1,6 @@
 use ratatui::layout::Rect;
 
-use crate::constants::{COLUMN_GAP, COLUMN_WIDTH, MAXIMUM_COLUMNS};
+use crate::constants::{COLUMN_GAP, COLUMN_WIDTH, MAXIMUM_COLUMN_WIDTH, MAXIMUM_COLUMNS};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Height {
@@ -51,7 +51,7 @@ impl Column {
             })
             .collect();
 
-        let mut weight: u16 = self.slots.iter().map(Slot::weight).sum();
+        let mut weight = self.weight();
         for (slot, height) in self.slots.iter().zip(&mut heights) {
             if slot.weight() > 0 {
                 let share = free * slot.weight() / weight;
@@ -61,6 +61,23 @@ impl Column {
             }
         }
         heights
+    }
+
+    fn weight(&self) -> u16 {
+        self.slots.iter().map(Slot::weight).sum()
+    }
+
+    fn without_optional(&self) -> Self {
+        let slots = self.slots.iter().copied();
+        Self {
+            slots: slots
+                .filter(|slot| slot.placement != Placement::Optional)
+                .collect(),
+        }
+    }
+
+    fn has_gap(&self, height: u16) -> bool {
+        !self.slots.is_empty() && self.heights(height).iter().sum::<u16>() < height
     }
 }
 
@@ -104,9 +121,35 @@ fn distribute(slots: &[Slot], columns: u16, height: u16, can_overflow: bool) -> 
         }
     }
     for page in &mut pages {
+        fill_gaps(page, height);
         move_to_corner(page);
     }
     pages
+}
+
+fn fill_gaps(page: &mut [Column], height: u16) {
+    for target in 0..page.len() {
+        if !page[target].without_optional().has_gap(height) {
+            continue;
+        }
+        let free = page[target].free(height);
+        let spare =
+            page.iter()
+                .enumerate()
+                .flat_map(|(donor, column)| {
+                    column.slots.iter().enumerate().map(move |(index, slot)| {
+                        (donor, index, slot, column.weight() - slot.weight())
+                    })
+                })
+                .filter(|(_, _, slot, rest)| slot.weight().min(*rest) > 0 && slot.minimum <= free)
+                .max_by_key(|(_, _, slot, rest)| slot.weight().min(*rest))
+                .map(|(donor, index, ..)| (donor, index));
+        if let Some((donor, index)) = spare {
+            let slot = page[donor].slots.remove(index);
+            page[target].slots.push(slot);
+            page[target].slots.sort_by_key(|slot| slot.panel);
+        }
+    }
 }
 
 fn move_to_corner(page: &mut Vec<Column>) {
@@ -127,19 +170,38 @@ pub fn arrange(slots: &[Slot], area: Rect) -> Vec<Page> {
     }
     distribute(slots, column_count(area.width), area.height, true)
         .into_iter()
-        .map(|page| {
-            let used = page
-                .iter()
-                .filter(|column| !column.slots.is_empty())
-                .count();
-            if used == page.len() {
-                return place(&page, area);
-            }
-            let slots: Vec<Slot> = page.into_iter().flat_map(|column| column.slots).collect();
-            let columns = u16::try_from(used).unwrap_or(1);
-            place(&distribute(&slots, columns, area.height, false)[0], area)
-        })
+        .map(|page| place(&tighten(page, area), area))
         .collect()
+}
+
+fn tighten(page: Vec<Column>, area: Rect) -> Vec<Column> {
+    let is_full = |page: &[Column]| {
+        page.iter()
+            .all(|column| !column.slots.is_empty() && !column.has_gap(area.height))
+    };
+    if is_full(&page) {
+        return page;
+    }
+    let mut slots: Vec<Slot> = page
+        .iter()
+        .flat_map(|column| column.slots.iter().copied())
+        .collect();
+    slots.sort_by_key(|slot| slot.panel);
+
+    let used: Vec<Column> = page
+        .into_iter()
+        .filter(|column| !column.slots.is_empty())
+        .collect();
+    let most = u16::try_from(used.len()).unwrap_or(1);
+    let least = area.width.div_ceil(MAXIMUM_COLUMN_WIDTH + COLUMN_GAP);
+    (least..=most)
+        .rev()
+        .filter_map(|columns| distribute(&slots, columns, area.height, false).pop())
+        .find(|page| {
+            let shown: usize = page.iter().map(|column| column.slots.len()).sum();
+            shown == slots.len() && is_full(page)
+        })
+        .unwrap_or(used)
 }
 
 fn place(columns: &[Column], area: Rect) -> Page {
@@ -233,5 +295,29 @@ mod tests {
     fn large_screens_need_one_page() {
         assert_eq!(arrange(&slots(), Rect::new(0, 0, 160, 45)).len(), 1);
         assert_eq!(arrange(&slots(), Rect::new(0, 0, 320, 90)).len(), 1);
+    }
+
+    #[test]
+    fn tall_screens_have_no_gaps() {
+        for has_player in [false, true] {
+            let slots: Vec<_> = slots()
+                .into_iter()
+                .filter(|slot| has_player || slot.placement != Placement::Corner)
+                .collect();
+            for width in (46..340).step_by(3) {
+                for height in [40, 61, 100] {
+                    let pages = arrange(&slots, Rect::new(0, 0, width, height));
+                    for (_, rect) in pages.iter().flatten() {
+                        let bottom = pages
+                            .iter()
+                            .flatten()
+                            .filter(|(_, other)| other.x == rect.x)
+                            .map(|(_, other)| other.bottom())
+                            .max();
+                        assert_eq!(bottom, Some(height), "{width}x{height}");
+                    }
+                }
+            }
+        }
     }
 }
