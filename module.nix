@@ -56,12 +56,8 @@ in
       partOf = [ "graphical-session.target" ];
       wantedBy = [ "graphical-session.target" ];
 
+      enableDefaultPath = false;
       environment.SHELL = "/bin/sh";
-      path = [
-        "/run/current-system/sw"
-        pkgs.openssh
-        pkgs.playerctl
-      ];
       restartTriggers = [ settings ];
 
       serviceConfig = {
